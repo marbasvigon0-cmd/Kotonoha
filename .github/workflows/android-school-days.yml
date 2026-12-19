@@ -1,0 +1,86 @@
+name: Android School Days HQ debug APK (Gradle and NDK)
+
+# Builds only the School Days HQ flavor so a single device APK is quick to
+# produce. Reuses the vcpkg dependency cache from android.yml (run that
+# workflow once first if this one reports a cache miss).
+
+on:
+  workflow_dispatch:
+    inputs:
+      abis:
+        description: "Comma-separated Android ABIs (arm64-v8a, armeabi-v7a)"
+        required: false
+        default: "arm64-v8a"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: android-school-days-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  android:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    env:
+      ABIS: ${{ inputs.abis || 'arm64-v8a' }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - uses: gradle/actions/setup-gradle@v6
+        with:
+          gradle-version: '8.14.6'
+          cache-disabled: true
+          validate-wrappers: false
+
+      - uses: android-actions/setup-android@v4
+
+      - name: Install Android build tools
+        run: |
+          sdkmanager "platforms;android-36" "build-tools;36.0.0" \
+            "ndk;28.2.13676358" "cmake;3.22.1"
+
+      - name: Install host autotools for vcpkg
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            autoconf autoconf-archive automake libtool
+
+      - name: Install pinned vcpkg
+        run: |
+          git clone --quiet https://github.com/microsoft/vcpkg.git "$RUNNER_TEMP/vcpkg"
+          git -C "$RUNNER_TEMP/vcpkg" checkout --quiet 9a5dfef5d1a0438a7d24856a85bd60f309d355e9
+          "$RUNNER_TEMP/vcpkg/bootstrap-vcpkg.sh" -disableMetrics
+          echo "VCPKG_ROOT=$RUNNER_TEMP/vcpkg" >> "$GITHUB_ENV"
+
+      - name: Restore vcpkg archives built by android.yml
+        uses: actions/cache/restore@v4
+        with:
+          path: vcpkg-binary-cache
+          key: kotonoha-deps-v4-android-arm64-armv7-neon-ndk28-python-${{ hashFiles('vcpkg.json', 'vcpkg-configuration.json', 'vcpkg-overlays/ports/**') }}
+          restore-keys: |
+            kotonoha-deps-v4-android-arm64-armv7-neon-ndk28-python-
+          fail-on-cache-miss: true
+
+      - name: Build School Days HQ debug APK
+        working-directory: buildsystems/android
+        run: |
+          export ANDROID_NDK_HOME="$ANDROID_HOME/ndk/28.2.13676358"
+          export VCPKG_BINARY_SOURCES="clear;files,$GITHUB_WORKSPACE/vcpkg-binary-cache,read"
+          gradle :app:assembleSchoolDaysDebug \
+            "-Pabis=$ABIS" -PbundleGameAssets=false --no-daemon --stacktrace
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: school-days-hq-android-debug
+          path: buildsystems/android/app/build/outputs/apk/**/*.apk
+          if-no-files-found: error
+          retention-days: 14
